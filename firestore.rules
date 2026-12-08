@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return userExists() && userData().get('is_active', false) == true;
+    }
+
+    function userRole() {
+      return isActiveUser() ? userData().get('role', 'guest') : 'guest';
+    }
+
+    function isOwner() {
+      return userRole() == 'owner';
+    }
+
+    function isOwnerOrManager() {
+      return userRole() in ['owner', 'manager'];
+    }
+
+    function isStaff() {
+      return userRole() in ['owner', 'manager', 'billing_staff', 'inventory_staff', 'delivery_staff'];
+    }
+
+    function hasPermission(perm) {
+      return isOwner() || (isActiveUser() && perm in userData().get('permissions', []));
+    }
+
+    // Store settings: public read for branding, UPI details, delivery slots & currency; only owner/settings manager writes
+    match /store_settings/{docId} {
+      allow read: if true;
+      allow write: if hasPermission('settings.manage') || isOwner();
+    }
+
+    // Sequential transaction counters
+    match /counters/{counterId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // Idempotency keys to prevent duplicate POS bills or online orders
+    match /idempotency_keys/{keyId} {
+      allow read, create: if isSignedIn();
+      allow update, delete: if false;
+    }
+
+    // Users & Roles
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isOwnerOrManager() || hasPermission('pos.view') || hasPermission('orders.manage'));
+      // Security: self-registration can ONLY create a customer account
+      allow create: if isSignedIn() && (
+        (request.auth.uid == uid && request.resource.data.role == 'customer' && request.resource.data.is_active == true)
+        || isOwner()
+      );
+      allow update: if isOwner() || (
+        isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.is_active == resource.data.is_active
+        && request.resource.data.get('permissions', []) == resource.data.get('permissions', [])
+      );
+      allow delete: if false;
+    }
+
+    // Categories & Units
+    match /categories/{catId} {
+      allow read: if (resource.data.is_active == true && resource.data.show_on_storefront == true) || isStaff();
+      allow write: if hasPermission('products.manage') || isOwnerOrManager();
+    }
+
+    match /product_units/{unitId} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+
+    // Products (public/POS fields + stock counts; wholesale purchase_price is isolated in product_costs)
+    match /products/{productId} {
+      allow read: if (resource.data.is_active == true && resource.data.is_visible_online == true && resource.data.get('soft_deleted_at', null) == null)
+                  || (isStaff() && userRole() != 'delivery_staff');
+      allow create, delete: if hasPermission('products.manage') || isOwnerOrManager();
+      allow update: if hasPermission('products.manage')
+                    || hasPermission('inventory.adjust')
+                    || hasPermission('pos.create_bill')
+                    || hasPermission('purchases.manage')
+                    || hasPermission('orders.manage')
+                    || hasPermission('returns.process')
+                    || (isActiveUser() && userRole() == 'delivery_staff');
+    }
+
+    // Wholesale Purchase Costs (strictly protected from customers, billing_staff, and delivery_staff)
+    match /product_costs/{productId} {
+      allow read: if isOwnerOrManager() || hasPermission('purchases.view') || userRole() == 'inventory_staff';
+      allow write: if hasPermission('products.manage') || hasPermission('purchases.manage') || isOwnerOrManager();
+    }
+
+    // Immutable Stock Ledger
+    match /inventory_transactions/{txId} {
+      allow read: if hasPermission('inventory.view') || isOwnerOrManager();
+      allow create: if isStaff();
+      allow update, delete: if false;
+    }
+
+    // Suppliers, Purchases & Supplier Payments
+    match /suppliers/{supplierId} {
+      allow read: if hasPermission('purchases.view') || isOwnerOrManager();
+      allow write: if hasPermission('purchases.manage') || isOwnerOrManager();
+    }
+
+    match /purchases/{purchaseId} {
+      allow read: if hasPermission('purchases.view') || isOwnerOrManager();
+      allow create, update: if hasPermission('purchases.manage') || isOwnerOrManager();
+      allow delete: if false;
+    }
+
+    match /supplier_payments/{payId} {
+      allow read: if hasPermission('purchases.view') || isOwnerOrManager();
+      allow create: if hasPermission('purchases.manage') || isOwnerOrManager();
+      allow update, delete: if false;
+    }
+
+    // Expenses
+    match /expenses/{expenseId} {
+      allow read: if hasPermission('expenses.manage') || hasPermission('reports.financial') || isOwnerOrManager();
+      allow write: if hasPermission('expenses.manage') || isOwnerOrManager();
+    }
+
+    // Customers & Saved Addresses
+    match /customers/{customerId} {
+      allow read: if (isSignedIn() && resource.data.get('profile_uid', null) == request.auth.uid)
+                  || hasPermission('pos.view')
+                  || hasPermission('credit.view')
+                  || isOwnerOrManager();
+      allow create: if (isSignedIn() && request.resource.data.get('profile_uid', null) == request.auth.uid)
+                    || hasPermission('pos.create_bill')
+                    || isOwnerOrManager();
+      allow update: if (isSignedIn() && resource.data.get('profile_uid', null) == request.auth.uid)
+                    || hasPermission('pos.create_bill')
+                    || hasPermission('credit.manage')
+                    || isOwnerOrManager();
+      allow delete: if false;
+    }
+
+    match /customer_addresses/{addrId} {
+      allow read: if (isSignedIn() && resource.data.profile_uid == request.auth.uid)
+                  || hasPermission('orders.manage')
+                  || isOwnerOrManager();
+      allow create: if (isSignedIn() && request.resource.data.profile_uid == request.auth.uid)
+                    || hasPermission('orders.manage')
+                    || isOwnerOrManager();
+      allow update, delete: if (isSignedIn() && resource.data.profile_uid == request.auth.uid)
+                            || hasPermission('orders.manage')
+                            || isOwnerOrManager();
+    }
+
+    // POS Sales, Real Monetary Payments & Credit Ledger
+    match /sales/{saleId} {
+      allow read: if hasPermission('pos.view') || hasPermission('reports.financial') || isOwnerOrManager();
+      allow create: if hasPermission('pos.create_bill') || isOwnerOrManager();
+      allow update: if hasPermission('returns.process') || isOwnerOrManager();
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if hasPermission('pos.view') || hasPermission('credit.view') || hasPermission('reports.financial') || isOwnerOrManager();
+      allow create: if hasPermission('pos.create_bill') || hasPermission('credit.manage') || hasPermission('orders.manage') || (isActiveUser() && userRole() == 'delivery_staff') || isOwnerOrManager();
+      allow update, delete: if false;
+    }
+
+    match /credit_transactions/{txId} {
+      allow read: if (isSignedIn() && resource.data.get('profile_uid', null) == request.auth.uid)
+                  || hasPermission('credit.view')
+                  || isOwnerOrManager();
+      allow create: if hasPermission('pos.create_bill') || hasPermission('credit.manage') || hasPermission('returns.process') || isOwnerOrManager();
+      allow update, delete: if false;
+    }
+
+    // Sivakasi Delivery Areas & Coupons
+    match /delivery_areas/{areaId} {
+      allow read: if resource.data.is_active == true || hasPermission('settings.manage') || isOwnerOrManager();
+      allow write: if hasPermission('settings.manage') || isOwnerOrManager();
+    }
+
+    match /coupons/{couponId} {
+      allow read: if resource.data.is_active == true || isOwnerOrManager();
+      allow create, delete: if isOwnerOrManager();
+      allow update: if isSignedIn();
+    }
+
+    // Online Orders (Customers read own; Delivery staff read ONLY assigned orders!)
+    match /online_orders/{orderId} {
+      allow read: if (isSignedIn() && resource.data.customer_uid == request.auth.uid)
+                  || hasPermission('orders.manage')
+                  || isOwnerOrManager()
+                  || (isActiveUser() && userRole() == 'delivery_staff' && resource.data.get('delivery_assignment', null) != null && resource.data.delivery_assignment.delivery_staff_id == request.auth.uid);
+      allow create: if isSignedIn()
+                    && request.resource.data.customer_uid == request.auth.uid
+                    && request.resource.data.order_status == 'pending'
+                    && request.resource.data.reservation_active == false
+                    && request.resource.data.stock_deducted == false;
+      allow update: if hasPermission('orders.manage')
+                    || isOwnerOrManager()
+                    || (isActiveUser() && userRole() == 'delivery_staff' && resource.data.get('delivery_assignment', null) != null && resource.data.delivery_assignment.delivery_staff_id == request.auth.uid)
+                    || (isSignedIn() && resource.data.customer_uid == request.auth.uid && resource.data.order_status == 'pending' && request.resource.data.order_status == 'cancelled');
+      allow delete: if false;
+    }
+
+    // Returns & Audit Logs
+    match /returns/{returnId} {
+      allow read, create: if hasPermission('returns.process') || isOwnerOrManager();
+      allow update, delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isOwnerOrManager();
+      allow create: if isSignedIn();
+      allow update, delete: if false;
+    }
+  }
+}
