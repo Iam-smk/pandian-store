@@ -18,14 +18,18 @@ import type { Coupon, DeliveryArea, OnlineOrder, OrderStatus, StoreSettings } fr
 
 export async function fetchDeliveryAreas(activeOnly = true): Promise<DeliveryArea[]> {
   const db = requireDb();
-  const snap = await getDocs(query(collection(db, 'delivery_areas'), orderBy('area_name', 'asc')));
+  const snap = await getDocs(
+    activeOnly
+      ? query(collection(db, 'delivery_areas'), where('is_active', '==', true))
+      : query(collection(db, 'delivery_areas'), orderBy('area_name', 'asc'))
+  );
   const list: DeliveryArea[] = [];
   snap.forEach((d) => {
     const data = d.data() as Omit<DeliveryArea, 'id'>;
     if (activeOnly && !data.is_active) return;
     list.push({ id: d.id, ...data });
   });
-  return list;
+  return list.sort((a, b) => a.area_name.localeCompare(b.area_name));
 }
 
 export async function saveDeliveryArea(
@@ -302,13 +306,11 @@ export async function fetchCustomerOrders(): Promise<OnlineOrder[]> {
   const auth = requireAuth();
   if (!auth.currentUser) return [];
   const snap = await getDocs(
-    query(
-      collection(db, 'online_orders'),
-      where('customer_uid', '==', auth.currentUser.uid),
-      orderBy('created_at', 'desc')
-    )
+    query(collection(db, 'online_orders'), where('customer_uid', '==', auth.currentUser.uid))
   );
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OnlineOrder, 'id'>) }));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<OnlineOrder, 'id'>) }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 export async function fetchOrderDetail(orderId: string): Promise<OnlineOrder> {
@@ -322,16 +324,13 @@ export async function fetchAllOrders(statusFilter?: OrderStatus | 'all'): Promis
   const db = requireDb();
   const q =
     statusFilter && statusFilter !== 'all'
-      ? query(
-          collection(db, 'online_orders'),
-          where('order_status', '==', statusFilter),
-          orderBy('created_at', 'desc'),
-          limit(150)
-        )
+      ? query(collection(db, 'online_orders'), where('order_status', '==', statusFilter), limit(150))
       : query(collection(db, 'online_orders'), orderBy('created_at', 'desc'), limit(150));
 
   const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OnlineOrder, 'id'>) }));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<OnlineOrder, 'id'>) }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 export async function updateOnlineOrderStatus(params: {
@@ -597,11 +596,12 @@ export async function fetchAssignedDeliveries(): Promise<OnlineOrder[]> {
   const snap = await getDocs(
     query(
       collection(db, 'online_orders'),
-      where('delivery_assignment.delivery_staff_id', '==', auth.currentUser.uid),
-      orderBy('created_at', 'desc')
+      where('delivery_assignment.delivery_staff_id', '==', auth.currentUser.uid)
     )
   );
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OnlineOrder, 'id'>) }));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<OnlineOrder, 'id'>) }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 export async function recordDeliveryOutcome(params: {

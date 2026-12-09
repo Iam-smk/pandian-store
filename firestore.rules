@@ -86,7 +86,7 @@ service cloud.firestore {
 
     // Products (public/POS fields + stock counts; wholesale purchase_price is isolated in product_costs)
     match /products/{productId} {
-      allow read: if (resource.data.is_active == true && resource.data.is_visible_online == true && resource.data.get('soft_deleted_at', null) == null)
+      allow read: if (resource.data.is_active == true && resource.data.is_visible_online == true)
                   || (isStaff() && userRole() != 'delivery_staff');
       allow create, delete: if hasPermission('products.manage') || isOwnerOrManager();
       allow update: if hasPermission('products.manage')

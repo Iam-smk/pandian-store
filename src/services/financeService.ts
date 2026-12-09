@@ -114,13 +114,11 @@ export async function fetchCustomerCreditBalances(): Promise<Record<string, numb
 export async function fetchCustomerCreditHistory(customerId: string): Promise<CreditTransaction[]> {
   const db = requireDb();
   const snap = await getDocs(
-    query(
-      collection(db, 'credit_transactions'),
-      where('customer_id', '==', customerId),
-      orderBy('created_at', 'desc')
-    )
+    query(collection(db, 'credit_transactions'), where('customer_id', '==', customerId))
   );
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CreditTransaction, 'id'>) }));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<CreditTransaction, 'id'>) }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 export async function fetchDebtSales(customerId?: string): Promise<Sale[]> {

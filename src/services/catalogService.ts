@@ -7,6 +7,7 @@ import {
   query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { requireAuth, requireDb } from '@/lib/firebase';
@@ -30,7 +31,15 @@ export async function searchProducts(params: {
   includeCosts?: boolean;
 }): Promise<ProductSearchItem[]> {
   const db = requireDb();
-  const snap = await getDocs(collection(db, 'products'));
+  const snap = await getDocs(
+    params.onlineOnly
+      ? query(
+          collection(db, 'products'),
+          where('is_active', '==', true),
+          where('is_visible_online', '==', true)
+        )
+      : collection(db, 'products')
+  );
 
   let costsMap: Record<string, number> = {};
   if (params.includeCosts) {
@@ -95,14 +104,22 @@ export async function searchProducts(params: {
 
 export async function fetchCategories(onlineOnly = false): Promise<Category[]> {
   const db = requireDb();
-  const snap = await getDocs(query(collection(db, 'categories'), orderBy('sort_order', 'asc')));
+  const snap = await getDocs(
+    onlineOnly
+      ? query(
+          collection(db, 'categories'),
+          where('is_active', '==', true),
+          where('show_on_storefront', '==', true)
+        )
+      : query(collection(db, 'categories'), orderBy('sort_order', 'asc'))
+  );
   const list: Category[] = [];
   snap.forEach((docSnap) => {
     const d = docSnap.data() as Omit<Category, 'id'>;
     if (onlineOnly && (!d.is_active || !d.show_on_storefront)) return;
     list.push({ id: docSnap.id, ...d });
   });
-  return list;
+  return list.sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
 }
 
 export async function fetchProductUnits(): Promise<ProductUnit[]> {
