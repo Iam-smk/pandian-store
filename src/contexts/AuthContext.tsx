@@ -32,11 +32,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const snap = await getDoc(userRef);
 
     if (!snap.exists()) {
+      const syntheticPhone = firebaseUser.email?.endsWith('@phone.pandianstore.app')
+        ? firebaseUser.email.slice(2, 12)
+        : null;
+      const publicEmail =
+        firebaseUser.email && !firebaseUser.email.endsWith('@phone.pandianstore.app')
+          ? firebaseUser.email
+          : null;
+
       // Ensure every newly authenticated user gets a default customer profile document
       const defaultDoc = {
         full_name: firebaseUser.displayName || 'Pandian Customer',
-        phone: firebaseUser.phoneNumber || null,
-        email: firebaseUser.email || null,
+        phone: firebaseUser.phoneNumber || syntheticPhone || null,
+        email: publicEmail,
         role: 'customer' as RoleSlug,
         permissions: [] as string[],
         preferred_language: 'en' as const,
@@ -79,11 +87,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? data.permissions
         : ROLE_DEFAULT_PERMISSIONS[roleSlug] ?? [];
 
+    const publicEmail =
+      data.email ??
+      (firebaseUser.email && !firebaseUser.email.endsWith('@phone.pandianstore.app')
+        ? firebaseUser.email
+        : null);
+
     setProfile({
       id: firebaseUser.uid,
       full_name: data.full_name ?? firebaseUser.displayName ?? 'User',
       phone: data.phone ?? firebaseUser.phoneNumber ?? null,
-      email: data.email ?? firebaseUser.email ?? null,
+      email: publicEmail,
       role_id: roleSlug,
       preferred_language: data.preferred_language ?? 'en',
       avatar_url: data.avatar_url ?? null,

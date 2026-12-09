@@ -5,6 +5,9 @@ import {
   ArrowUpDown,
   History,
   Search,
+  FileSpreadsheet,
+  Download,
+  Upload,
 } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -20,6 +23,11 @@ import { formatINR } from '@/utils/currency';
 import { calculateInventoryValue, formatStockDisplay } from '@/utils/units';
 import { filterAndRankProducts } from '@/utils/search';
 import { stockAdjustmentSchema } from '@/utils/validation';
+import {
+  downloadCsvFile,
+  parseStockCsv,
+  STOCK_CSV_SAMPLE,
+} from '@/utils/bulkImport';
 import type { InventoryTransaction, ProductSearchItem } from '@/types/database';
 
 export const InventoryPage: React.FC = () => {
@@ -35,6 +43,132 @@ export const InventoryPage: React.FC = () => {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<ProductSearchItem | null>(null);
   const [saving, setSaving] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkTab, setBulkTab] = useState<'quick' | 'csv'>('quick');
+  const [quickQtys, setQuickQtys] = useState<Record<string, string>>({});
+  const [quickType, setQuickType] = useState<'adjustment_in' | 'opening'>('adjustment_in');
+  const [quickReason, setQuickReason] = useState('Morning wholesale stock upload');
+  const [stockCsvText, setStockCsvText] = useState('');
+  const [bulkSaving, setBulkSaving] = useState(false);
+
+  const stockCsvPreview = useMemo(
+    () =>
+      stockCsvText.trim()
+        ? parseStockCsv(stockCsvText, products)
+        : { validRows: [], errors: [] },
+    [stockCsvText, products]
+  );
+
+  const quickEntries = useMemo(
+    () =>
+      Object.entries(quickQtys)
+        .map(([productId, raw]) => ({
+          productId,
+          qty: Number(raw),
+          product: products.find((p) => p.id === productId),
+        }))
+        .filter((item) => Number.isFinite(item.qty) && item.qty > 0 && item.product),
+    [quickQtys, products]
+  );
+
+  const handleBulkStockFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setStockCsvText(await file.text());
+    } catch (err) {
+      showToast('Failed to read stock CSV', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleExportCurrentTemplate = () => {
+    const header = 'identifier,transaction_type,quantity,reason';
+    const lines = products.slice(0, 100).map((p) => {
+      const idVal = (p.sku || p.name_en).replace(/"/g, '""');
+      return `"${idVal}","adjustment_in",0,"Stock arrival"`;
+    });
+    downloadCsvFile('pandian-stock-update-template.csv', [header, ...lines].join('\n'));
+  };
+
+  const handleBulkQuickSubmit = async () => {
+    if (!quickReason.trim()) {
+      showToast('Enter a reason for the bulk stock update', 'error');
+      return;
+    }
+    if (quickEntries.length === 0) {
+      showToast('Enter quantity (> 0) for at least one product', 'error');
+      return;
+    }
+    setBulkSaving(true);
+    let updated = 0;
+    const failed: string[] = [];
+    for (const item of quickEntries) {
+      try {
+        await adjustInventoryStock({
+          productId: item.productId,
+          transactionType: quickType,
+          quantityChange: item.qty,
+          reason: quickReason.trim(),
+        });
+        updated += 1;
+      } catch {
+        failed.push(item.product?.name_en ?? item.productId);
+      }
+    }
+    setBulkSaving(false);
+    if (updated > 0) {
+      showToast(
+        `Updated stock for ${updated} product(s)`,
+        failed.length > 0 ? 'info' : 'success',
+        failed.length > 0 ? `Failed: ${failed.join(', ')}` : undefined
+      );
+      setQuickQtys({});
+      await loadData();
+      if (failed.length === 0) setBulkOpen(false);
+    } else {
+      showToast('Bulk stock update failed', 'error', failed.join(', '));
+    }
+  };
+
+  const handleBulkCsvSubmit = async () => {
+    if (stockCsvPreview.validRows.length === 0) {
+      showToast('No valid stock rows to apply', 'error');
+      return;
+    }
+    setBulkSaving(true);
+    let updated = 0;
+    const failed: string[] = [];
+    for (const row of stockCsvPreview.validRows) {
+      try {
+        await adjustInventoryStock({
+          productId: row.product.id,
+          transactionType: row.transactionType,
+          quantityChange: row.quantityChange,
+          reason: row.reason,
+        });
+        updated += 1;
+      } catch {
+        failed.push(row.product.name_en);
+      }
+    }
+    setBulkSaving(false);
+    if (updated > 0) {
+      showToast(
+        `Applied ${updated} stock ledger update(s)`,
+        failed.length > 0 ? 'info' : 'success',
+        failed.length > 0 ? `Failed: ${failed.join(', ')}` : undefined
+      );
+      await loadData();
+      if (failed.length === 0 && stockCsvPreview.errors.length === 0) {
+        setBulkOpen(false);
+        setStockCsvText('');
+      }
+    } else {
+      showToast('Bulk CSV stock update failed', 'error', failed.join(', '));
+    }
+  };
 
   const [adjForm, setAdjForm] = useState({
     transaction_type: 'adjustment_in' as 'opening' | 'adjustment_in' | 'adjustment_out' | 'damage' | 'wastage',
@@ -132,6 +266,15 @@ export const InventoryPage: React.FC = () => {
             Physical stock, reserved online order stock, valuation, wastage tracking & immutable ledger.
           </p>
         </div>
+        {canAdjust && (
+          <Button
+            variant="outline"
+            icon={<FileSpreadsheet className="w-4 h-4" />}
+            onClick={() => setBulkOpen(true)}
+          >
+            Bulk Stock Upload
+          </Button>
+        )}
       </div>
 
       {/* Metrics Summary */}
@@ -379,6 +522,198 @@ export const InventoryPage: React.FC = () => {
             </div>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        title="Bulk Stock Upload & Multi-Item Stock-In"
+        subtitle="Add incoming stock across many products or upload a CSV sheet. Every update creates an immutable ledger entry."
+        size="lg"
+      >
+        <div className="space-y-4">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setBulkTab('quick')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border ${
+                bulkTab === 'quick'
+                  ? 'bg-brand-700 text-white border-brand-700'
+                  : 'bg-white text-slate-700 border-cream-300'
+              }`}
+            >
+              Quick Multi-Item Stock-In ({quickEntries.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setBulkTab('csv')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border ${
+                bulkTab === 'csv'
+                  ? 'bg-brand-700 text-white border-brand-700'
+                  : 'bg-white text-slate-700 border-cream-300'
+              }`}
+            >
+              Upload Stock CSV
+            </button>
+          </div>
+
+          {bulkTab === 'quick' ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Select
+                  label="Stock Action"
+                  value={quickType}
+                  onChange={(e) => setQuickType(e.target.value as 'adjustment_in' | 'opening')}
+                  options={[
+                    { value: 'adjustment_in', label: 'Add Stock-In (+)' },
+                    { value: 'opening', label: 'Opening Balance Stock-In (+)' },
+                  ]}
+                />
+                <Input
+                  label="Mandatory Reason"
+                  value={quickReason}
+                  onChange={(e) => setQuickReason(e.target.value)}
+                  placeholder="e.g., Morning wholesale arrival"
+                />
+              </div>
+
+              <div className="border border-cream-300 rounded-xl max-h-64 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-cream-50 text-slate-500 border-b border-cream-200 sticky top-0">
+                    <tr>
+                      <th className="py-2 px-3">Product</th>
+                      <th className="py-2 px-3 text-right">Current Stock</th>
+                      <th className="py-2 px-3 w-36 text-right">Add Quantity</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cream-100">
+                    {products.slice(0, 80).map((p) => (
+                      <tr key={p.id}>
+                        <td className="py-2 px-3 font-medium text-slate-900">
+                          {p.name_en} <span className="text-slate-400">({p.stock_unit_code})</span>
+                        </td>
+                        <td className="py-2 px-3 text-right text-slate-600">
+                          {formatStockDisplay(
+                            p.physical_stock,
+                            p.stock_unit_code,
+                            p.selling_unit_code,
+                            p.unit_conversion_ratio
+                          )}
+                        </td>
+                        <td className="py-1.5 px-3 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.001"
+                            placeholder="0"
+                            value={quickQtys[p.id] ?? ''}
+                            onChange={(e) =>
+                              setQuickQtys((prev) => ({ ...prev, [p.id]: e.target.value }))
+                            }
+                            className="w-28 rounded-lg border border-cream-300 px-2 py-1 text-right text-xs focus:ring-2 focus:ring-brand-500/30 focus:outline-none"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <Button variant="outline" onClick={() => setBulkOpen(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  loading={bulkSaving}
+                  disabled={quickEntries.length === 0}
+                  onClick={handleBulkQuickSubmit}
+                >
+                  Apply Stock-In ({quickEntries.length} items)
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-cream-50 border border-cream-300 rounded-xl p-3">
+                <div className="text-xs text-slate-600">
+                  <p className="font-semibold text-slate-800">CSV Columns: identifier (name/SKU/barcode), transaction_type, quantity, reason</p>
+                  <p className="text-[11px] text-slate-500">Types: adjustment_in, opening, adjustment_out, damage, wastage</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    icon={<Download className="w-3.5 h-3.5" />}
+                    onClick={() => downloadCsvFile('pandian-stock-sample.csv', STOCK_CSV_SAMPLE)}
+                  >
+                    Sample CSV
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    icon={<Download className="w-3.5 h-3.5" />}
+                    onClick={handleExportCurrentTemplate}
+                  >
+                    Your Catalog CSV
+                  </Button>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-brand-700 text-brand-800 text-xs font-semibold cursor-pointer hover:bg-brand-50">
+                <Upload className="w-4 h-4" />
+                Choose .CSV File
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={handleBulkStockFile}
+                />
+              </label>
+
+              <textarea
+                rows={4}
+                value={stockCsvText}
+                onChange={(e) => setStockCsvText(e.target.value)}
+                placeholder={STOCK_CSV_SAMPLE}
+                className="w-full rounded-xl border border-cream-300 px-3 py-2 text-xs font-mono focus:ring-2 focus:ring-brand-500/30 focus:outline-none"
+              />
+
+              {stockCsvPreview.errors.length > 0 && (
+                <div className="rounded-xl bg-red-50 border border-red-200 p-3 space-y-1 max-h-32 overflow-y-auto">
+                  <p className="text-xs font-bold text-red-700">{stockCsvPreview.errors.length} Row Issue(s)</p>
+                  {stockCsvPreview.errors.map((err, idx) => (
+                    <p key={idx} className="text-xs text-red-700">
+                      Row {err.rowNumber}{err.identifier ? ` (${err.identifier})` : ''}: {err.message}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {stockCsvPreview.validRows.length > 0 && (
+                <div className="rounded-xl bg-brand-50 border border-brand-200 p-2.5 text-xs text-brand-800 font-semibold">
+                  Ready to update {stockCsvPreview.validRows.length} product stock record(s) with immutable ledger logs.
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <Button variant="outline" onClick={() => setBulkOpen(false)}>
+                  Close
+                </Button>
+                <Button
+                  type="button"
+                  loading={bulkSaving}
+                  disabled={stockCsvPreview.validRows.length === 0}
+                  onClick={handleBulkCsvSubmit}
+                >
+                  Apply {stockCsvPreview.validRows.length} CSV Update(s)
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );

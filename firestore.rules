@@ -167,7 +167,7 @@ service cloud.firestore {
     match /sales/{saleId} {
       allow read: if hasPermission('pos.view') || hasPermission('reports.financial') || isOwnerOrManager();
       allow create: if hasPermission('pos.create_bill') || isOwnerOrManager();
-      allow update: if hasPermission('returns.process') || isOwnerOrManager();
+      allow update: if hasPermission('returns.process') || hasPermission('credit.manage') || isOwnerOrManager();
       allow delete: if false;
     }
 

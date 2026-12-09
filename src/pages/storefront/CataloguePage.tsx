@@ -23,6 +23,7 @@ export const CataloguePage: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<ProductSearchItem[]>([]);
   const [loading, setLoading] = useState(isFirebaseConfigured);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
@@ -36,6 +37,11 @@ export const CataloguePage: React.FC = () => {
         if (!active) return;
         setCategories(cats);
         setProducts(prods);
+        setLoadError(null);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : 'Could not load catalogue.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -112,6 +118,11 @@ export const CataloguePage: React.FC = () => {
             <SkeletonBlock key={i} className="h-64" />
           ))}
         </div>
+      ) : loadError ? (
+        <EmptyState
+          title="Could not read Firestore catalogue"
+          description={`${loadError}. Ensure firestore.rules are published in Firebase Console.`}
+        />
       ) : filtered.length === 0 ? (
         <EmptyState
           title={t.common.noData}

@@ -60,8 +60,10 @@ tests/           Vitest + React Testing Library unit, workflow & security tests
 ### 2. Enable Firebase Services in the Console
 1. **Authentication:**
    - Go to **Build → Authentication → Get started**.
-   - Under **Sign-in method**, enable **Email/Password** (required for store staff & email customers).
-   - *(Optional)* Enable **Phone** if you want Mobile OTP login for Sivakasi customers (then turn on **Enable Phone OTP Login** in `/admin/settings`).
+   - Under **Sign-in method**, enable **Email/Password** (used to verify Mobile Number + Password logins for free on Spark).
+   - Also enable **Phone** under **Sign-in method** for the OTP step during account registration (`/register`).
+     - *Note on Firebase Spark Free Plan:* Live carrier SMS requires upgrading to Blaze (~₹6/SMS after 10/day). On the free Spark plan, you can test OTP cleanly by adding **Phone numbers for testing** under **Sign-in method → Phone**, OR uncheck **Require SMS OTP during Registration** in `/admin/settings` if you want direct Phone + Username + Password registration without Blaze SMS.
+   - Once registered, logging in at `/login` and `/staff-login` only requires **Mobile Number + Password**.
    - Under **Settings → Authorized domains**, make sure `localhost` and your production Vercel/Firebase domain are listed.
 2. **Cloud Firestore:**
    - Go to **Build → Firestore Database → Create database**.
@@ -89,7 +91,7 @@ VITE_FIREBASE_APP_ID=your-firebase-app-id
    npm install
    npm run dev
    ```
-2. Open the app, go to `/register`, and create your Store Owner account using email and password.
+2. Open the app, go to `/register`, and create your Store Owner account using **Name + 10-digit Mobile Number + Password**.
 3. Open **Firebase Console → Firestore Database → Data → `users` collection → select your new user document** and edit the `role` field from `"customer"` to `"owner"`.
 4. Sign in at `/staff-login` with that Owner account.
 5. On the `/admin` Dashboard, click **"Load Starter Store Data"** once to populate all Pandian Store categories, 44 non-fruit grocery/vegetable products with English/Tamil/Tanglish aliases, units, suppliers, coupons, and Sivakasi delivery zones!

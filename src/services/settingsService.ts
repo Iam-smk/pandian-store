@@ -10,6 +10,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { requireAuth, requireDb, withSecondaryAuth } from '@/lib/firebase';
+import { resolveAuthEmail, normalizeIndianPhone } from '@/utils/authIdentifier';
 import { compressImageToDataUrl } from '@/utils/imageStorage';
 import { getRoleInfo, ROLE_DEFAULT_PERMISSIONS, SYSTEM_ROLES } from '@/utils/permissions';
 import type {
@@ -105,7 +106,7 @@ export async function updateUserRoleOrActive(
 }
 
 export async function createStaffAccountViaFirebase(payload: {
-  email: string;
+  email?: string;
   password: string;
   full_name: string;
   phone: string;
@@ -115,19 +116,17 @@ export async function createStaffAccountViaFirebase(payload: {
 }): Promise<void> {
   const db = requireDb();
   const now = new Date().toISOString();
+  const cleanPhone = normalizeIndianPhone(payload.phone);
+  const { authEmail } = resolveAuthEmail(payload.email?.trim() || cleanPhone);
 
   await withSecondaryAuth(async (secondaryAuth) => {
-    const cred = await createUserWithEmailAndPassword(
-      secondaryAuth,
-      payload.email.trim(),
-      payload.password
-    );
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, authEmail, payload.password);
     await updateProfile(cred.user, { displayName: payload.full_name.trim() });
 
     await setDoc(doc(db, 'users', cred.user.uid), {
       full_name: payload.full_name.trim(),
-      phone: payload.phone.trim(),
-      email: payload.email.trim(),
+      phone: cleanPhone || payload.phone.trim(),
+      email: payload.email?.trim() || null,
       role: payload.role_slug,
       permissions: ROLE_DEFAULT_PERMISSIONS[payload.role_slug],
       designation: payload.designation?.trim() || payload.role_slug.replace('_', ' '),

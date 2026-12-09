@@ -69,14 +69,14 @@ export async function fetchCustomers(): Promise<Customer[]> {
 }
 
 export async function saveCustomer(
-  input: Partial<Customer> & { full_name: string; phone: string }
+  input: Partial<Customer> & { full_name: string; phone?: string }
 ): Promise<void> {
   const db = requireDb();
   const auth = requireAuth();
   const now = new Date().toISOString();
   const payload = {
     full_name: input.full_name.trim(),
-    phone: input.phone.trim(),
+    phone: input.phone?.trim() ?? '',
     email: input.email ?? '',
     default_address: input.default_address ?? '',
     area: input.area ?? '',
@@ -123,10 +123,34 @@ export async function fetchCustomerCreditHistory(customerId: string): Promise<Cr
   return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CreditTransaction, 'id'>) }));
 }
 
+export async function fetchDebtSales(customerId?: string): Promise<Sale[]> {
+  const db = requireDb();
+  const q = customerId
+    ? query(collection(db, 'sales'), where('customer_id', '==', customerId))
+    : query(collection(db, 'sales'), where('credit_amount', '>', 0));
+
+  const snap = await getDocs(q);
+  const rows: Sale[] = [];
+  snap.forEach((d) => {
+    const s = d.data() as Omit<Sale, 'id'>;
+    if (Number(s.credit_amount ?? 0) <= 0 || s.status === 'cancelled') return;
+    const settled = Number(s.credit_settled_amount ?? 0);
+    const remaining = Math.max(0, roundMoney(Number(s.credit_amount) - settled));
+    rows.push({
+      id: d.id,
+      ...s,
+      credit_settled_amount: settled,
+      remaining_credit: remaining,
+    });
+  });
+  return rows.sort((a, b) => b.sale_date.localeCompare(a.sale_date));
+}
+
 export async function recordCreditPayment(params: {
   customerId: string;
   amount: number;
   paymentMethod: 'cash' | 'upi' | 'card' | 'bank_transfer';
+  saleId?: string | null;
   reference?: string;
   notes?: string;
 }): Promise<{ payment_id: string; previous_balance: number; new_balance: number }> {
@@ -138,11 +162,31 @@ export async function recordCreditPayment(params: {
   const amount = roundMoney(params.amount);
   if (amount <= 0) throw new Error('Payment amount must be greater than zero');
 
+  // Pre-fetch candidate open debt bills for this customer (FIFO oldest-first, or targeted bill first)
+  const customerSalesSnap = await getDocs(
+    query(collection(db, 'sales'), where('customer_id', '==', params.customerId))
+  );
+  const openSaleIds = customerSalesSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Sale, 'id'>) }))
+    .filter((s) => {
+      if (s.status === 'cancelled' || Number(s.credit_amount ?? 0) <= 0) return false;
+      const settled = Number(s.credit_settled_amount ?? 0);
+      return Number(s.credit_amount) - settled > 0.005;
+    })
+    .sort((a, b) => {
+      if (params.saleId && a.id === params.saleId) return -1;
+      if (params.saleId && b.id === params.saleId) return 1;
+      return a.sale_date.localeCompare(b.sale_date);
+    })
+    .map((s) => s.id);
+
   return runTransaction(db, async (tx) => {
     const custRef = doc(db, 'customers', params.customerId);
-    const [custSnap, userSnap] = await Promise.all([
+    const saleRefs = openSaleIds.map((id) => doc(db, 'sales', id));
+    const [custSnap, userSnap, ...saleSnaps] = await Promise.all([
       tx.get(custRef),
       tx.get(doc(db, 'users', user.uid)),
+      ...saleRefs.map((r) => tx.get(r)),
     ]);
     if (!custSnap.exists()) throw new Error('Customer not found');
 
@@ -161,11 +205,51 @@ export async function recordCreditPayment(params: {
       ? String((userSnap.data() as { full_name?: string }).full_name ?? 'Staff')
       : 'Staff';
 
+    // Allocate payment amount across open debt bills
+    let unallocated = amount;
+    const settledBills: Array<{ sale_id: string; invoice_number: string; amount: number }> = [];
+
+    for (let idx = 0; idx < saleSnaps.length && unallocated > 0.005; idx++) {
+      const sSnap = saleSnaps[idx];
+      if (!sSnap.exists()) continue;
+      const s = sSnap.data() as Sale;
+      const prevSettled = Number(s.credit_settled_amount ?? 0);
+      const billRemaining = Math.max(0, roundMoney(Number(s.credit_amount) - prevSettled));
+      if (billRemaining <= 0) continue;
+
+      if (params.saleId && sSnap.id === params.saleId && amount > billRemaining + 0.01) {
+        // Still allow rolling excess into older bills OR inform cleanly; rolling handles multi-bill payments smoothly!
+      }
+
+      const applyAmt = Math.min(unallocated, billRemaining);
+      const nextSettled = roundMoney(prevSettled + applyAmt);
+      const nextRemaining = Math.max(0, roundMoney(Number(s.credit_amount) - nextSettled));
+      unallocated = roundMoney(unallocated - applyAmt);
+
+      settledBills.push({
+        sale_id: sSnap.id,
+        invoice_number: s.invoice_number,
+        amount: applyAmt,
+      });
+
+      tx.update(saleRefs[idx], {
+        credit_settled_amount: nextSettled,
+        remaining_credit: nextRemaining,
+        payment_status: nextRemaining <= 0 ? 'paid' : 'partial',
+        updated_at: now,
+      });
+    }
+
     tx.update(custRef, { pending_credit: newBalance, updated_at: now });
+
+    const billLabel =
+      settledBills.length > 0
+        ? ` (Bills: ${settledBills.map((b) => `${b.invoice_number} ₹${b.amount}`).join(', ')})`
+        : '';
 
     tx.set(doc(db, 'payments', paymentId), {
       reference_type: 'credit_settlement',
-      reference_id: params.customerId,
+      reference_id: params.saleId ?? params.customerId,
       customer_id: params.customerId,
       payment_method: params.paymentMethod,
       amount,
@@ -174,19 +258,21 @@ export async function recordCreditPayment(params: {
       received_by: user.uid,
       confirmed_by: user.uid,
       payment_date: now,
-      notes: params.notes?.trim() || 'Udhar / credit balance settlement',
+      notes: (params.notes?.trim() || 'Udhar / debt settlement') + billLabel,
       created_at: now,
     });
 
     tx.set(doc(collection(db, 'credit_transactions')), {
       customer_id: params.customerId,
       profile_uid: cust.profile_uid ?? null,
-      sale_id: null,
+      sale_id: settledBills[0]?.sale_id ?? params.saleId ?? null,
+      invoice_number: settledBills[0]?.invoice_number ?? null,
+      settled_bills: settledBills,
       payment_id: paymentId,
       transaction_type: 'payment',
       amount: -amount,
       balance_after: newBalance,
-      notes: params.notes?.trim() || `Payment received via ${params.paymentMethod}`,
+      notes: (params.notes?.trim() || `Payment received via ${params.paymentMethod}`) + billLabel,
       created_by: user.uid,
       creator: { full_name: staffName },
       created_at: now,

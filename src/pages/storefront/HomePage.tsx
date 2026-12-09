@@ -24,6 +24,7 @@ export const HomePage: React.FC = () => {
   const [products, setProducts] = useState<ProductSearchItem[]>([]);
   const [areas, setAreas] = useState<DeliveryArea[]>([]);
   const [loading, setLoading] = useState(isFirebaseConfigured);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
@@ -38,6 +39,11 @@ export const HomePage: React.FC = () => {
         setCategories(cats);
         setProducts(prods);
         setAreas(areaList);
+        setLoadError(null);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to load store catalogue.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -137,6 +143,14 @@ export const HomePage: React.FC = () => {
       </section>
 
       <div className="max-w-7xl mx-auto px-4 space-y-10">
+        {loadError && (
+          <Card className="border-amber-200 bg-amber-50 text-xs sm:text-sm text-amber-950">
+            <strong>Firestore Setup Notice:</strong> {loadError}. Ensure your Cloud Firestore{' '}
+            <code className="font-mono bg-amber-100 px-1 rounded">firestore.rules</code> are
+            published and starter store data is loaded in <code className="font-mono">/admin</code>.
+          </Card>
+        )}
+
         {/* Categories */}
         <section className="space-y-4">
           <div className="flex items-center justify-between">

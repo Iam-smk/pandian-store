@@ -59,7 +59,7 @@ export const expenseFormSchema = z.object({
 
 export const customerFormSchema = z.object({
   full_name: z.string().trim().min(2, 'Customer name is required'),
-  phone: z.string().trim().min(8, 'Phone number is required'),
+  phone: z.string().trim().optional().default(''),
   email: z.string().trim().email('Invalid email').optional().or(z.literal('')),
   default_address: z.string().trim().optional().default(''),
   area: z.string().trim().optional().default(''),

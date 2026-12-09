@@ -37,12 +37,19 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { useToast } from '@/contexts/ToastContext';
 import { formatINR, formatINRExact, roundMoney, roundQty } from '@/utils/currency';
 import { filterAndRankProducts } from '@/utils/search';
-import { getQuickQuantityPresets, toSellingQuantity } from '@/utils/units';
-import type { Category, Customer, ProductSearchItem, Sale } from '@/types/database';
+import {
+  formatCartQtySummary,
+  getQuickQuantityPresets,
+  getSubUnitCode,
+  parseUnitQuantityInput,
+  toSellingQuantity,
+} from '@/utils/units';
+import type { Category, Customer, ProductSearchItem, Sale, UnitCode } from '@/types/database';
 
 interface PosCartLine {
   product: ProductSearchItem;
   quantity: number;
+  inputUnit?: UnitCode;
 }
 
 export const PosBillingPage: React.FC = () => {
@@ -56,6 +63,8 @@ export const PosBillingPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [cart, setCart] = useState<PosCartLine[]>([]);
+  const [shorthandInputs, setShorthandInputs] = useState<Record<string, string>>({});
+  const [draftQtyInputs, setDraftQtyInputs] = useState<Record<string, string>>({});
 
   // Discount & Payment state
   const [discountAmount, setDiscountAmount] = useState<number>(0);
@@ -67,8 +76,9 @@ export const PosBillingPage: React.FC = () => {
   const [creditAmount, setCreditAmount] = useState<number>(0);
   const [paymentRef, setPaymentRef] = useState('');
 
-  // Customer selection
+  // Customer selection (optional — collapsed by default for instant walk-in billing)
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [showCustomerPicker, setShowCustomerPicker] = useState(false);
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerResults, setCustomerResults] = useState<Customer[]>([]);
   const [newCustomerModal, setNewCustomerModal] = useState(false);
@@ -140,7 +150,37 @@ export const PosBillingPage: React.FC = () => {
   const validDiscount = Math.min(Math.max(0, discountAmount), subtotal);
   const payableTotal = roundMoney(subtotal - validDiscount + taxTotal);
 
-  // Sync single-payment amount automatically when mode != split
+  const handleSinglePaidChange = (rawValue: number) => {
+    const clamped = roundMoney(Math.min(Math.max(0, Number.isNaN(rawValue) ? 0 : rawValue), payableTotal));
+    const debtRemainder = roundMoney(Math.max(0, payableTotal - clamped));
+    if (paymentMode === 'cash') {
+      setCashAmount(clamped);
+      setUpiAmount(0);
+      setCardAmount(0);
+    } else if (paymentMode === 'upi') {
+      setCashAmount(0);
+      setUpiAmount(clamped);
+      setCardAmount(0);
+    } else if (paymentMode === 'card') {
+      setCashAmount(0);
+      setUpiAmount(0);
+      setCardAmount(clamped);
+    }
+    setCreditAmount(debtRemainder);
+  };
+
+  const handleSplitCashUpiCardChange = (field: 'cash' | 'upi' | 'card', val: number) => {
+    const clean = roundMoney(Math.max(0, Number.isNaN(val) ? 0 : val));
+    const nextCash = field === 'cash' ? clean : cashAmount;
+    const nextUpi = field === 'upi' ? clean : upiAmount;
+    const nextCard = field === 'card' ? clean : cardAmount;
+    setCashAmount(nextCash);
+    setUpiAmount(nextUpi);
+    setCardAmount(nextCard);
+    setCreditAmount(roundMoney(Math.max(0, payableTotal - (nextCash + nextUpi + nextCard))));
+  };
+
+  // Sync single-payment amount automatically when mode or total changes
   useEffect(() => {
     if (paymentMode === 'cash') {
       setCashAmount(payableTotal);
@@ -205,13 +245,32 @@ export const PosBillingPage: React.FC = () => {
     setCart((prev) => prev.map((l) => (l.product.id === productId ? { ...l, quantity: clean } : l)));
   };
 
+  const setLineInputUnit = (productId: string, unit: UnitCode) => {
+    setCart((prev) =>
+      prev.map((l) => (l.product.id === productId ? { ...l, inputUnit: unit } : l))
+    );
+  };
+
+  const applyShorthandQty = (line: PosCartLine) => {
+    const raw = (shorthandInputs[line.product.id] ?? '').trim();
+    if (!raw) return;
+    const activeUnit = line.inputUnit ?? line.product.selling_unit_code;
+    const parsed = parseUnitQuantityInput(raw, line.product.selling_unit_code, activeUnit);
+    if (parsed === null) {
+      showToast('Invalid weight/quantity', 'error', 'Try formats like 150g, 250g, 0.5kg, or 500ml.');
+      return;
+    }
+    updateLineQty(line.product.id, parsed);
+    setShorthandInputs((prev) => ({ ...prev, [line.product.id]: '' }));
+  };
+
   const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCustName.trim() || !newCustPhone.trim()) return;
+    if (!newCustName.trim()) return;
     try {
       const created = await quickCreateCustomer({
         full_name: newCustName,
-        phone: newCustPhone,
+        phone: newCustPhone.trim(),
         area: newCustArea,
       });
       setSelectedCustomer(created);
@@ -271,6 +330,7 @@ export const PosBillingPage: React.FC = () => {
       setDiscountReason('');
       setPaymentRef('');
       setSelectedCustomer(null);
+      setShowCustomerPicker(false);
       setPaymentMode('cash');
       setIdempotencyKey(crypto.randomUUID());
       void loadCatalog();
@@ -429,63 +489,93 @@ export const PosBillingPage: React.FC = () => {
 
         {/* RIGHT PANE: Cart, Customer, Totals & Payment */}
         <div className="lg:col-span-5 xl:col-span-4 bg-white rounded-2xl border border-cream-300 shadow-card flex flex-col max-h-[calc(100vh-92px)]">
-          {/* Customer Picker */}
-          <div className="p-3.5 border-b border-slate-100 bg-cream-50/70 rounded-t-2xl space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Customer
-              </span>
-              <button
-                type="button"
-                onClick={() => setNewCustomerModal(true)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                {t.pos.quickAddCustomer}
-              </button>
-            </div>
-
+          {/* Customer Picker (Optional — hidden unless attached or Udhar selected) */}
+          <div className="px-3.5 py-2.5 border-b border-slate-100 bg-cream-50/70 rounded-t-2xl space-y-2">
             {selectedCustomer ? (
               <div className="flex items-center justify-between rounded-xl bg-brand-50 border border-brand-200 px-3 py-2 text-xs">
                 <div>
                   <p className="font-bold text-brand-900">{selectedCustomer.full_name}</p>
-                  <p className="text-brand-700">{selectedCustomer.phone}</p>
+                  {selectedCustomer.phone && (
+                    <p className="text-brand-700">{selectedCustomer.phone}</p>
+                  )}
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedCustomer(null)}
                   className="text-xs font-semibold text-chili-600 hover:underline"
                 >
-                  Change
+                  Clear
                 </button>
               </div>
-            ) : (
-              <div className="relative">
-                <input
-                  type="text"
-                  value={customerSearch}
-                  onChange={(e) => setCustomerSearch(e.target.value)}
-                  placeholder="Search customer by phone or name (or keep walk-in)"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-brand-600 focus:outline-none"
-                />
-                {customerSearch.trim().length > 0 && customerResults.length > 0 && (
-                  <div className="absolute z-20 mt-1 w-full rounded-xl bg-white border border-slate-200 shadow-lg max-h-40 overflow-y-auto">
-                    {customerResults.map((c) => (
+            ) : showCustomerPicker || paymentMode === 'credit' || creditAmount > 0 ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    {paymentMode === 'credit' || creditAmount > 0
+                      ? 'Select Customer for Udhar'
+                      : 'Customer (Optional)'}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setNewCustomerModal(true)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      {t.pos.quickAddCustomer}
+                    </button>
+                    {paymentMode !== 'credit' && creditAmount === 0 && (
                       <button
-                        key={c.id}
                         type="button"
-                        onClick={() => {
-                          setSelectedCustomer(c);
-                          setCustomerSearch('');
-                        }}
-                        className="w-full text-left px-3 py-2 text-xs hover:bg-brand-50 flex justify-between"
+                        onClick={() => setShowCustomerPicker(false)}
+                        className="text-xs text-slate-400 hover:text-slate-700"
                       >
-                        <span className="font-semibold">{c.full_name}</span>
-                        <span className="text-slate-500">{c.phone}</span>
+                        Hide
                       </button>
-                    ))}
+                    )}
                   </div>
-                )}
+                </div>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    placeholder="Search customer by name or phone..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-brand-600 focus:outline-none"
+                  />
+                  {customerSearch.trim().length > 0 && customerResults.length > 0 && (
+                    <div className="absolute z-20 mt-1 w-full rounded-xl bg-white border border-slate-200 shadow-lg max-h-40 overflow-y-auto">
+                      {customerResults.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCustomer(c);
+                            setCustomerSearch('');
+                          }}
+                          className="w-full text-left px-3 py-2 text-xs hover:bg-brand-50 flex justify-between"
+                        >
+                          <span className="font-semibold">{c.full_name}</span>
+                          {c.phone && <span className="text-slate-500">{c.phone}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-600">
+                  Walk-in Sale (No phone required)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomerPicker(true)}
+                  className="inline-flex items-center gap-1 font-semibold text-brand-700 hover:underline"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Attach Customer
+                </button>
               </div>
             )}
           </div>
@@ -502,8 +592,21 @@ export const PosBillingPage: React.FC = () => {
                   line.product.selling_unit_code,
                   line.product.allow_decimal_qty
                 );
+                const subUnit = line.product.allow_decimal_qty
+                  ? getSubUnitCode(line.product.selling_unit_code)
+                  : null;
+                const activeUnit = line.inputUnit ?? line.product.selling_unit_code;
+                const isSubUnitActive =
+                  subUnit !== null && activeUnit === subUnit;
+                const displayInputQty = isSubUnitActive
+                  ? roundQty(line.quantity * 1000)
+                  : line.quantity;
+                const step = isSubUnitActive
+                  ? 50
+                  : line.product.allow_decimal_qty
+                    ? 0.25
+                    : 1;
                 const lineTotal = roundMoney(line.product.selling_price * line.quantity);
-                const step = line.product.allow_decimal_qty ? 0.25 : 1;
 
                 return (
                   <div
@@ -517,6 +620,11 @@ export const PosBillingPage: React.FC = () => {
                         </p>
                         <p className="text-[11px] text-slate-500">
                           {formatINR(line.product.selling_price)} / {line.product.selling_unit_code}
+                          {line.product.allow_decimal_qty && (
+                            <span className="ml-1.5 font-semibold text-brand-800">
+                              • {formatCartQtySummary(line.quantity, line.product.selling_unit_code)}
+                            </span>
+                          )}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -535,37 +643,108 @@ export const PosBillingPage: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white">
-                        <button
-                          type="button"
-                          onClick={() => updateLineQty(line.product.id, line.quantity - step)}
-                          className="p-1.5 hover:bg-slate-100 rounded-l-lg"
-                          aria-label="Decrease quantity"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <input
-                          type="number"
-                          step={line.product.allow_decimal_qty ? '0.05' : '1'}
-                          min="0"
-                          value={line.quantity}
-                          onChange={(e) => updateLineQty(line.product.id, Number(e.target.value))}
-                          className="w-16 text-center text-xs font-bold py-1 focus:outline-none"
-                          aria-label={`Quantity for ${line.product.name_en}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => updateLineQty(line.product.id, line.quantity + step)}
-                          className="p-1.5 hover:bg-slate-100 rounded-r-lg"
-                          aria-label="Increase quantity"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
+                      <div className="flex items-center gap-1.5">
+                        <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLineQty(
+                                line.product.id,
+                                isSubUnitActive ? (displayInputQty - step) / 1000 : line.quantity - step
+                              )
+                            }
+                            className="p-1.5 hover:bg-slate-100 rounded-l-lg"
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            type="number"
+                            step={isSubUnitActive ? '1' : line.product.allow_decimal_qty ? '0.001' : '1'}
+                            min="0"
+                            value={
+                              draftQtyInputs[line.product.id] !== undefined
+                                ? draftQtyInputs[line.product.id]
+                                : displayInputQty
+                            }
+                            onChange={(e) => {
+                              const rawStr = e.target.value;
+                              if (rawStr === '') {
+                                setDraftQtyInputs((prev) => ({ ...prev, [line.product.id]: '' }));
+                                return;
+                              }
+                              const rawVal = Number(rawStr);
+                              if (!Number.isFinite(rawVal) || rawVal <= 0) {
+                                setDraftQtyInputs((prev) => ({
+                                  ...prev,
+                                  [line.product.id]: rawStr,
+                                }));
+                                return;
+                              }
+                              setDraftQtyInputs((prev) => {
+                                if (!(line.product.id in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[line.product.id];
+                                return next;
+                              });
+                              updateLineQty(
+                                line.product.id,
+                                isSubUnitActive ? rawVal / 1000 : rawVal
+                              );
+                            }}
+                            onBlur={() =>
+                              setDraftQtyInputs((prev) => {
+                                if (!(line.product.id in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[line.product.id];
+                                return next;
+                              })
+                            }
+                            className="w-16 text-center text-xs font-bold py-1 focus:outline-none"
+                            aria-label={`Quantity for ${line.product.name_en}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLineQty(
+                                line.product.id,
+                                isSubUnitActive ? (displayInputQty + step) / 1000 : line.quantity + step
+                              )
+                            }
+                            className="p-1.5 hover:bg-slate-100 rounded-r-lg"
+                            aria-label="Increase quantity"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {subUnit && (
+                          <div
+                            className="inline-flex rounded-lg border border-slate-300 bg-white overflow-hidden"
+                            role="group"
+                            aria-label={`Unit selector for ${line.product.name_en}`}
+                          >
+                            {[line.product.selling_unit_code, subUnit].map((u) => (
+                              <button
+                                key={u}
+                                type="button"
+                                onClick={() => setLineInputUnit(line.product.id, u)}
+                                className={`px-2 py-1 text-[11px] font-bold transition-colors ${
+                                  activeUnit === u
+                                    ? 'bg-brand-700 text-white'
+                                    : 'text-slate-600 hover:bg-cream-100'
+                                }`}
+                              >
+                                {u}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       {line.product.allow_decimal_qty && (
-                        <div className="flex flex-wrap gap-1">
-                          {presets.slice(0, 4).map((p) => (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {presets.slice(0, 6).map((p) => (
                             <button
                               key={p.label}
                               type="button"
@@ -579,6 +758,26 @@ export const PosBillingPage: React.FC = () => {
                               {p.label}
                             </button>
                           ))}
+                          <input
+                            type="text"
+                            value={shorthandInputs[line.product.id] ?? ''}
+                            onChange={(e) =>
+                              setShorthandInputs((prev) => ({
+                                ...prev,
+                                [line.product.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                applyShorthandQty(line);
+                              }
+                            }}
+                            onBlur={() => applyShorthandQty(line)}
+                            placeholder={`e.g. 150${subUnit ?? line.product.selling_unit_code}`}
+                            aria-label={`Type weight for ${line.product.name_en}`}
+                            className="w-20 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-800 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none"
+                          />
                         </div>
                       )}
                     </div>
@@ -655,6 +854,47 @@ export const PosBillingPage: React.FC = () => {
               ))}
             </div>
 
+            {(paymentMode === 'cash' || paymentMode === 'upi' || paymentMode === 'card') &&
+              payableTotal > 0 && (
+                <div className="rounded-xl bg-white border border-slate-200 p-2.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-700">Customer Paid Now (₹)</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleSinglePaidChange(payableTotal)}
+                        className="px-2 py-0.5 rounded-md bg-cream-100 hover:bg-cream-200 font-semibold text-slate-700"
+                      >
+                        Full
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSinglePaidChange(0)}
+                        className="px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 font-semibold text-amber-900"
+                      >
+                        ₹0 (All Debt)
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    max={payableTotal}
+                    step="1"
+                    aria-label="Customer paid now"
+                    value={
+                      paymentMode === 'cash'
+                        ? cashAmount
+                        : paymentMode === 'upi'
+                          ? upiAmount
+                          : cardAmount
+                    }
+                    onChange={(e) => handleSinglePaidChange(Number(e.target.value))}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-bold text-sm text-slate-900"
+                  />
+                </div>
+              )}
+
             {paymentMode === 'split' && (
               <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-white border border-slate-200 text-xs">
                 <label className="block">
@@ -663,7 +903,7 @@ export const PosBillingPage: React.FC = () => {
                     type="number"
                     min="0"
                     value={cashAmount}
-                    onChange={(e) => setCashAmount(Number(e.target.value) || 0)}
+                    onChange={(e) => handleSplitCashUpiCardChange('cash', Number(e.target.value))}
                     className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-semibold"
                   />
                 </label>
@@ -673,7 +913,7 @@ export const PosBillingPage: React.FC = () => {
                     type="number"
                     min="0"
                     value={upiAmount}
-                    onChange={(e) => setUpiAmount(Number(e.target.value) || 0)}
+                    onChange={(e) => handleSplitCashUpiCardChange('upi', Number(e.target.value))}
                     className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-semibold"
                   />
                 </label>
@@ -683,20 +923,27 @@ export const PosBillingPage: React.FC = () => {
                     type="number"
                     min="0"
                     value={cardAmount}
-                    onChange={(e) => setCardAmount(Number(e.target.value) || 0)}
+                    onChange={(e) => handleSplitCashUpiCardChange('card', Number(e.target.value))}
                     className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-semibold"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-slate-500">Credit / Udhar (₹)</span>
+                  <span className="text-slate-500">Moves to Debt (₹)</span>
                   <input
                     type="number"
                     min="0"
                     value={creditAmount}
                     onChange={(e) => setCreditAmount(Number(e.target.value) || 0)}
-                    className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-semibold"
+                    className="mt-0.5 w-full rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 font-bold text-amber-900"
                   />
                 </label>
+              </div>
+            )}
+
+            {creditAmount > 0 && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-950 flex items-center justify-between">
+                <span className="font-semibold">Moves to Customer Debt (Udhar):</span>
+                <span className="font-extrabold text-sm">{formatINRExact(creditAmount)}</span>
               </div>
             )}
 
@@ -742,11 +989,10 @@ export const PosBillingPage: React.FC = () => {
             placeholder="e.g., Selvamani R."
           />
           <Input
-            label="Mobile Number"
-            required
+            label="Mobile Number (Optional)"
             value={newCustPhone}
             onChange={(e) => setNewCustPhone(e.target.value)}
-            placeholder="10-digit mobile number"
+            placeholder="Optional 10-digit mobile number"
           />
           <Input
             label="Area (Sivakasi)"

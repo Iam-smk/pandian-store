@@ -8,7 +8,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   store_name: 'Pandian Store',
   store_name_ta: 'பாண்டியன் ஸ்டோர்',
   tagline: 'Freshness • Quality • Always Near You',
-  address: 'Main Bazaar Road, Sivakasi',
+  address: 'Main Bazaar Road',
   city: 'Sivakasi',
   state: 'Tamil Nadu',
   pincode: '626123',
@@ -44,7 +44,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
     days: 'Mon - Sun',
   },
   default_language: 'en',
-  enable_phone_otp: false,
+  enable_phone_otp: true,
   enable_card_online: false,
 };
 
@@ -74,6 +74,8 @@ export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
           ...(snap.data() as Partial<StoreSettings>),
         });
       }
+    } catch {
+      // Fall back cleanly to defaults if rules are not yet published
     } finally {
       setLoading(false);
     }

@@ -185,17 +185,19 @@ export const StaffPage: React.FC = () => {
           />
           <div className="grid grid-cols-2 gap-3">
             <Input
-              label="Email"
-              type="email"
-              required
-              value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
-            />
-            <Input
-              label="Mobile Number"
+              label="10-Digit Mobile Number"
+              type="tel"
               required
               value={form.phone}
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              placeholder="9876543210"
+            />
+            <Input
+              label="Email (Optional)"
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              placeholder="Optional"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">

@@ -356,7 +356,7 @@ export const SettingsPage: React.FC = () => {
                 checked={form.enable_phone_otp}
                 onChange={(e) => setForm({ ...form, enable_phone_otp: e.target.checked })}
               />
-              Enable Phone OTP Login (Requires Phone Provider enabled in Firebase Authentication)
+              Require SMS OTP during Registration (uses Firebase Phone Auth / Test Numbers)
             </label>
             <label className="inline-flex items-center gap-2">
               <input

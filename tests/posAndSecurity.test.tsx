@@ -160,7 +160,8 @@ describe('POS Billing Workflow & Security Guards', () => {
       </MemoryRouter>
     );
 
-    // Search using Tanglish
+    // Search using Tanglish and confirm no customer phone number is required for billing
+    expect(screen.getByText(/walk-in sale \(no phone required\)/i)).toBeInTheDocument();
     const searchInput = await screen.findByLabelText('POS Product Search');
     fireEvent.change(searchInput, { target: { value: 'Thakkali' } });
 
@@ -196,6 +197,167 @@ describe('POS Billing Workflow & Security Guards', () => {
 
     // Invoice modal opens automatically for printing
     expect(await screen.findByText('Invoice PS-INV-20261208-1009')).toBeInTheDocument();
+  });
+
+  it('automatically moves unpaid remainder and ₹0 payment to Customer Debt (Udhar)', async () => {
+    mockSearchCustomersForPos.mockResolvedValue([
+      {
+        id: 'cust-debt-1',
+        full_name: 'Karthik Sivakasi',
+        phone: '9876500099',
+        pending_credit: 25,
+        loyalty_points: 0,
+        total_spent: 500,
+        credit_limit: 5000,
+        is_active: true,
+      },
+    ]);
+    mockCreatePosSale.mockResolvedValue({
+      sale_id: 'sale-debt-1',
+      invoice_number: 'PS-INV-20261209-2001',
+      total_amount: 20,
+      paid_amount: 0,
+      credit_amount: 20,
+      duplicate_prevented: false,
+    });
+    mockFetchSaleById.mockResolvedValue({
+      id: 'sale-debt-1',
+      invoice_number: 'PS-INV-20261209-2001',
+      idempotency_key: '22222222-2222-4222-8222-222222222222',
+      customer_id: 'cust-debt-1',
+      cashier_id: 'owner-1',
+      subtotal: 20,
+      discount_amount: 0,
+      discount_reason: '',
+      tax_amount: 0,
+      total_amount: 20,
+      paid_amount: 0,
+      credit_amount: 20,
+      remaining_credit: 20,
+      credit_settled_amount: 0,
+      payment_status: 'credit',
+      payment_summary: [],
+      status: 'completed',
+      notes: '',
+      sale_date: '2026-12-09T10:00:00Z',
+      sale_items: [],
+    });
+
+    render(
+      <MemoryRouter>
+        <LanguageProvider>
+          <ToastProvider>
+            <StoreSettingsProvider>
+              <PosBillingPage />
+            </StoreSettingsProvider>
+          </ToastProvider>
+        </LanguageProvider>
+      </MemoryRouter>
+    );
+
+    const tomatoTile = await screen.findByText('Nattu Tomato');
+    fireEvent.click(tomatoTile);
+
+    // Partial payment: customer gives ₹10 on a ₹20 bill -> ₹10 automatically moves to debt
+    const paidInput = screen.getByLabelText('Customer paid now');
+    fireEvent.change(paidInput, { target: { value: '10' } });
+    const debtLabel = await screen.findByText(/moves to customer debt \(udhar\)/i);
+    expect(debtLabel.nextElementSibling).toHaveTextContent('₹10.00');
+
+    // Now click "₹0 (All Debt)" quick button -> full ₹20 moves to debt
+    fireEvent.click(screen.getByRole('button', { name: '₹0 (All Debt)' }));
+    expect(screen.getByText(/moves to customer debt \(udhar\)/i).nextElementSibling).toHaveTextContent(
+      '₹20.00'
+    );
+
+    // Attach customer using name search (phone optional)
+    const custInput = screen.getByPlaceholderText(/search customer by name or phone/i);
+    fireEvent.change(custInput, { target: { value: 'Karthik' } });
+    const custOption = await screen.findByText('Karthik Sivakasi');
+    fireEvent.click(custOption);
+
+    fireEvent.click(screen.getByRole('button', { name: /complete sale/i }));
+
+    await waitFor(() => {
+      expect(mockCreatePosSale).toHaveBeenCalledTimes(1);
+    });
+    const callArg = mockCreatePosSale.mock.calls[0][0];
+    expect(callArg.customer_id).toBe('cust-debt-1');
+    expect(callArg.payments).toEqual([]);
+    expect(callArg.credit_amount).toBe(20);
+  });
+
+  it('allows entering gram quantities like 150g via shorthand or g unit toggle on a kg product', async () => {
+    mockCreatePosSale.mockResolvedValue({
+      sale_id: 'sale-150g',
+      invoice_number: 'PS-INV-20261209-3001',
+      total_amount: 6,
+      paid_amount: 6,
+      credit_amount: 0,
+      duplicate_prevented: false,
+    });
+    mockFetchSaleById.mockResolvedValue({
+      id: 'sale-150g',
+      invoice_number: 'PS-INV-20261209-3001',
+      idempotency_key: '33333333-3333-4333-8333-333333333333',
+      customer_id: null,
+      cashier_id: 'owner-1',
+      subtotal: 6,
+      discount_amount: 0,
+      discount_reason: '',
+      tax_amount: 0,
+      total_amount: 6,
+      paid_amount: 6,
+      credit_amount: 0,
+      payment_status: 'paid',
+      payment_summary: [{ method: 'cash', amount: 6 }],
+      status: 'completed',
+      notes: '',
+      sale_date: '2026-12-09T11:50:00Z',
+      sale_items: [],
+    });
+
+    render(
+      <MemoryRouter>
+        <LanguageProvider>
+          <ToastProvider>
+            <StoreSettingsProvider>
+              <PosBillingPage />
+            </StoreSettingsProvider>
+          </ToastProvider>
+        </LanguageProvider>
+      </MemoryRouter>
+    );
+
+    const tomatoTile = await screen.findByText('Nattu Tomato');
+    fireEvent.click(tomatoTile);
+
+    // 1. Toggle unit selector from kg to g and enter 150 (= 0.15 kg = ₹6.00)
+    const unitGroup = screen.getByRole('group', { name: 'Unit selector for Nattu Tomato' });
+    const gBtn = unitGroup.querySelectorAll('button')[1];
+    fireEvent.click(gBtn);
+    const qtyInput = screen.getByLabelText('Quantity for Nattu Tomato');
+    expect(qtyInput).toHaveValue(500);
+    fireEvent.change(qtyInput, { target: { value: '150' } });
+    expect(await screen.findByText(/150 g \(0.15 kg\)/i)).toBeInTheDocument();
+
+    // 2. Also test shorthand box "e.g. 150g" (switch back to kg and enter "150g")
+    const kgBtn = unitGroup.querySelectorAll('button')[0];
+    fireEvent.click(kgBtn);
+    expect(qtyInput).toHaveValue(0.15);
+
+    const weightBox = screen.getByLabelText('Type weight for Nattu Tomato');
+    fireEvent.change(weightBox, { target: { value: '150g' } });
+    fireEvent.keyDown(weightBox, { key: 'Enter', code: 'Enter' });
+    expect(qtyInput).toHaveValue(0.15);
+
+    fireEvent.click(screen.getByRole('button', { name: /complete sale/i }));
+    await waitFor(() => {
+      expect(mockCreatePosSale).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCreatePosSale.mock.calls[0][0].items).toEqual([
+      { product_id: 'p-tomato', quantity: 0.15 },
+    ]);
   });
 
   it('blocks delivery_staff from accessing owner/manager routes via ProtectedRoute', () => {

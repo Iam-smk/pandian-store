@@ -8,6 +8,8 @@ import {
   Eye,
   EyeOff,
   Tag,
+  FileSpreadsheet,
+  Download,
 } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -31,6 +33,11 @@ import { formatINR } from '@/utils/currency';
 import { filterAndRankProducts } from '@/utils/search';
 import { formatStockDisplay } from '@/utils/units';
 import { productFormSchema } from '@/utils/validation';
+import {
+  downloadCsvFile,
+  parseProductCsv,
+  PRODUCT_CSV_SAMPLE,
+} from '@/utils/bulkImport';
 import type { Category, ProductSearchItem, ProductUnit } from '@/types/database';
 
 export const ProductsPage: React.FC = () => {
@@ -51,6 +58,87 @@ export const ProductsPage: React.FC = () => {
   const [editing, setEditing] = useState<ProductSearchItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImg, setUploadingImg] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkCsvText, setBulkCsvText] = useState('');
+  const [bulkImporting, setBulkImporting] = useState(false);
+
+  const bulkPreview = useMemo(
+    () =>
+      bulkCsvText.trim()
+        ? parseProductCsv(bulkCsvText, categories, units)
+        : { validRows: [], errors: [] },
+    [bulkCsvText, categories, units]
+  );
+
+  const handleBulkCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setBulkCsvText(text);
+    } catch (err) {
+      showToast('Failed to read CSV file', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleBulkImport = async () => {
+    if (bulkPreview.validRows.length === 0) {
+      showToast('No valid product rows to import', 'error');
+      return;
+    }
+    setBulkImporting(true);
+    let successCount = 0;
+    const failedNames: string[] = [];
+
+    for (const row of bulkPreview.validRows) {
+      try {
+        await saveProduct({
+          category_id: row.category_id,
+          sku: row.sku,
+          barcode: row.barcode,
+          name_en: row.name_en,
+          name_ta: row.name_ta,
+          selling_unit_id: row.selling_unit_id,
+          stock_unit_id: row.stock_unit_id,
+          unit_conversion_ratio: 1,
+          purchase_price: row.purchase_price,
+          selling_price: row.selling_price,
+          mrp: row.mrp,
+          min_stock_level: row.min_stock_level,
+          initial_stock: row.initial_stock,
+          image_url: row.image_url,
+          is_active: true,
+          is_visible_online: row.is_visible_online,
+          is_featured: false,
+          allow_decimal_qty: row.allow_decimal_qty,
+          track_inventory: true,
+          tax_rate: 0,
+          aliases: row.aliases,
+        });
+        successCount += 1;
+      } catch {
+        failedNames.push(row.name_en);
+      }
+    }
+
+    setBulkImporting(false);
+    if (successCount > 0) {
+      showToast(
+        `Imported ${successCount} product(s) with opening stock`,
+        failedNames.length > 0 ? 'info' : 'success',
+        failedNames.length > 0 ? `Failed: ${failedNames.join(', ')}` : undefined
+      );
+      await loadAll();
+      if (failedNames.length === 0 && bulkPreview.errors.length === 0) {
+        setBulkOpen(false);
+        setBulkCsvText('');
+      }
+    } else {
+      showToast('Bulk product import failed', 'error', failedNames.join(', '));
+    }
+  };
 
   // Form state
   const [form, setForm] = useState({
@@ -261,9 +349,18 @@ export const ProductsPage: React.FC = () => {
           </p>
         </div>
         {canManage && (
-          <Button icon={<Plus className="w-4 h-4" />} onClick={openCreateModal}>
-            Add Product
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              icon={<FileSpreadsheet className="w-4 h-4" />}
+              onClick={() => setBulkOpen(true)}
+            >
+              Bulk CSV Upload
+            </Button>
+            <Button icon={<Plus className="w-4 h-4" />} onClick={openCreateModal}>
+              Add Product
+            </Button>
+          </div>
         )}
       </div>
 
@@ -635,6 +732,120 @@ export const ProductsPage: React.FC = () => {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        title="Bulk Product & Opening Stock CSV Upload"
+        subtitle="Upload multiple groceries, vegetables, units, prices, Tamil/Tanglish aliases, and opening stock at once."
+        size="lg"
+      >
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-cream-50 border border-cream-300 rounded-xl p-3">
+            <div className="text-xs text-slate-600">
+              <p className="font-semibold text-slate-800">Supported CSV Columns</p>
+              <p className="mt-0.5 font-mono text-[11px] text-slate-600">
+                name_en, name_ta, category, unit, purchase_price, selling_price, mrp, opening_stock, min_stock_level, sku, barcode, aliases
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              icon={<Download className="w-3.5 h-3.5" />}
+              onClick={() => downloadCsvFile('pandian-products-sample.csv', PRODUCT_CSV_SAMPLE)}
+            >
+              Download Sample CSV
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-brand-700 text-brand-800 text-xs font-semibold cursor-pointer hover:bg-brand-50">
+              <Upload className="w-4 h-4" />
+              Choose .CSV File
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={handleBulkCsvFile}
+              />
+            </label>
+            <span className="text-xs text-slate-400">or paste CSV rows below:</span>
+          </div>
+
+          <textarea
+            rows={5}
+            value={bulkCsvText}
+            onChange={(e) => setBulkCsvText(e.target.value)}
+            placeholder={PRODUCT_CSV_SAMPLE}
+            className="w-full rounded-xl border border-cream-300 px-3 py-2 text-xs font-mono focus:ring-2 focus:ring-brand-500/30 focus:outline-none"
+          />
+
+          {bulkPreview.errors.length > 0 && (
+            <div className="rounded-xl bg-red-50 border border-red-200 p-3 space-y-1 max-h-36 overflow-y-auto">
+              <p className="text-xs font-bold text-red-700">
+                {bulkPreview.errors.length} Row Issue(s) Found
+              </p>
+              {bulkPreview.errors.map((err, idx) => (
+                <p key={idx} className="text-xs text-red-700">
+                  Row {err.rowNumber}
+                  {err.identifier ? ` (${err.identifier})` : ''}: {err.message}
+                </p>
+              ))}
+            </div>
+          )}
+
+          {bulkPreview.validRows.length > 0 && (
+            <div className="border border-cream-300 rounded-xl overflow-hidden">
+              <div className="px-3 py-2 bg-brand-50 border-b border-cream-300 text-xs font-bold text-brand-800">
+                Preview: {bulkPreview.validRows.length} Valid Product(s) Ready to Import
+              </div>
+              <div className="max-h-48 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-cream-50 text-slate-500 border-b border-cream-200">
+                    <tr>
+                      <th className="py-1.5 px-3">Product</th>
+                      <th className="py-1.5 px-3">Category</th>
+                      <th className="py-1.5 px-3">Unit</th>
+                      <th className="py-1.5 px-3 text-right">Sell Price</th>
+                      <th className="py-1.5 px-3 text-right">Opening Stock</th>
+                      <th className="py-1.5 px-3">Aliases</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cream-100">
+                    {bulkPreview.validRows.map((row) => (
+                      <tr key={row.rowNumber}>
+                        <td className="py-1.5 px-3 font-medium text-slate-900">
+                          {row.name_en} <span className="font-tamil text-slate-500">({row.name_ta})</span>
+                        </td>
+                        <td className="py-1.5 px-3">{row.category_name}</td>
+                        <td className="py-1.5 px-3">{row.unit_code}</td>
+                        <td className="py-1.5 px-3 text-right font-semibold">{formatINR(row.selling_price)}</td>
+                        <td className="py-1.5 px-3 text-right">{row.initial_stock} {row.unit_code}</td>
+                        <td className="py-1.5 px-3 text-slate-500">{row.aliases.slice(0, 3).join(', ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <Button variant="outline" onClick={() => setBulkOpen(false)}>
+              Close
+            </Button>
+            <Button
+              type="button"
+              loading={bulkImporting}
+              disabled={bulkPreview.validRows.length === 0}
+              onClick={handleBulkImport}
+            >
+              Import {bulkPreview.validRows.length} Product(s)
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

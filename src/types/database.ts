@@ -335,6 +335,8 @@ export interface Sale {
   total_amount: number;
   paid_amount: number;
   credit_amount: number;
+  credit_settled_amount?: number;
+  remaining_credit?: number;
   payment_status: 'paid' | 'partial' | 'credit' | 'refunded' | 'void';
   payment_summary: Array<{ method: string; amount: number; reference?: string }>;
   status: 'completed' | 'partial_return' | 'returned' | 'cancelled';
@@ -349,6 +351,8 @@ export interface CreditTransaction {
   id: string;
   customer_id: string;
   sale_id: string | null;
+  invoice_number?: string | null;
+  settled_bills?: Array<{ sale_id: string; invoice_number: string; amount: number }>;
   payment_id: string | null;
   transaction_type: 'credit_sale' | 'payment' | 'adjustment';
   amount: number;

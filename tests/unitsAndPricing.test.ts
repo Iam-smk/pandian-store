@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   calculateInventoryValue,
+  formatCartQtySummary,
   formatStockDisplay,
   getQuickQuantityPresets,
+  parseUnitQuantityInput,
   toSellingQuantity,
   toStockQuantity,
 } from '@/utils/units';
@@ -12,6 +14,11 @@ import {
   deliveryAreaSchema,
   stockAdjustmentSchema,
 } from '@/utils/validation';
+import {
+  isValidIndianMobile,
+  normalizeIndianPhone,
+  resolveAuthEmail,
+} from '@/utils/authIdentifier';
 
 describe('Unit Conversions, Inventory Valuation & Currency Precision', () => {
   it('converts fractional kg sales into exact gram stock deductions', () => {
@@ -36,8 +43,19 @@ describe('Unit Conversions, Inventory Valuation & Currency Precision', () => {
 
   it('returns quick-tap presets for decimal weight units', () => {
     const kgPresets = getQuickQuantityPresets('kg', true);
+    expect(kgPresets.map((p) => p.label)).toContain('150g');
     expect(kgPresets.map((p) => p.label)).toContain('500g');
+    expect(kgPresets.find((p) => p.label === '150g')?.sellingQty).toBe(0.15);
     expect(kgPresets.find((p) => p.label === '500g')?.sellingQty).toBe(0.5);
+  });
+
+  it('parses shorthand gram and ml inputs like 150g into default kg/l units', () => {
+    expect(parseUnitQuantityInput('150g', 'kg')).toBe(0.15);
+    expect(parseUnitQuantityInput('150 gm', 'kg')).toBe(0.15);
+    expect(parseUnitQuantityInput('1.25kg', 'kg')).toBe(1.25);
+    expect(parseUnitQuantityInput('250ml', 'l')).toBe(0.25);
+    expect(parseUnitQuantityInput('150', 'kg', 'g')).toBe(0.15);
+    expect(formatCartQtySummary(0.15, 'kg')).toBe('150 g (0.15 kg)');
   });
 });
 
@@ -82,5 +100,20 @@ describe('Zod Business Validations', () => {
       max_distance_km: 5,
     });
     expect(badPin.success).toBe(false);
+  });
+
+  it('normalizes 10-digit Indian phone numbers for phone-only auth without requiring email', () => {
+    expect(normalizeIndianPhone('+91 98421 12345')).toBe('9842112345');
+    expect(isValidIndianMobile('9842112345')).toBe(true);
+    expect(isValidIndianMobile('1234567890')).toBe(false);
+
+    const phoneRes = resolveAuthEmail('9842112345');
+    expect(phoneRes.isPhoneLogin).toBe(true);
+    expect(phoneRes.normalizedPhone).toBe('9842112345');
+    expect(phoneRes.authEmail).toBe('919842112345@phone.pandianstore.app');
+
+    const emailRes = resolveAuthEmail('Owner@PandianStore.in');
+    expect(emailRes.isPhoneLogin).toBe(false);
+    expect(emailRes.authEmail).toBe('owner@pandianstore.in');
   });
 });

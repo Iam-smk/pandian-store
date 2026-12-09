@@ -195,8 +195,7 @@ export const CustomersPage: React.FC = () => {
           />
           <div className="grid grid-cols-2 gap-3">
             <Input
-              label="Phone Number"
-              required
+              label="Phone Number (Optional)"
               value={form.phone}
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
             />

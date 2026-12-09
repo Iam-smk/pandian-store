@@ -246,6 +246,8 @@ export async function createPosSale(payload: PosSalePayload): Promise<PosSaleRes
       total_amount: totalAmount,
       paid_amount: paidTotal,
       credit_amount: creditAmount,
+      credit_settled_amount: 0,
+      remaining_credit: creditAmount,
       payment_status: paymentStatus,
       payment_summary: validPayments.map((p) => ({
         method: p.method,
@@ -288,6 +290,7 @@ export async function createPosSale(payload: PosSalePayload): Promise<PosSaleRes
         customer_id: custData.id,
         profile_uid: custData.profile_uid ?? null,
         sale_id: saleId,
+        invoice_number: invoiceNumber,
         payment_id: null,
         transaction_type: 'credit_sale',
         amount: creditAmount,
@@ -353,7 +356,7 @@ export async function searchCustomersForPos(queryStr: string): Promise<Customer[
 
 export async function quickCreateCustomer(input: {
   full_name: string;
-  phone: string;
+  phone?: string;
   area?: string;
   default_address?: string;
 }): Promise<Customer> {
@@ -365,7 +368,7 @@ export async function quickCreateCustomer(input: {
     profile_id: null,
     profile_uid: null,
     full_name: input.full_name.trim(),
-    phone: input.phone.trim(),
+    phone: input.phone?.trim() ?? '',
     email: '',
     default_address: input.default_address?.trim() ?? '',
     area: input.area?.trim() ?? 'Sivakasi',
