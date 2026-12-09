@@ -226,5 +226,10 @@ service cloud.firestore {
       allow create: if isSignedIn();
       allow update, delete: if false;
     }
+
+    // Default deny for any unmatched collection
+    match /{document=**} {
+      allow read, write: if false;
+    }
   }
 }
