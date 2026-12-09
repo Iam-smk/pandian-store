@@ -246,6 +246,12 @@ export const PosBillingPage: React.FC = () => {
   };
 
   const setLineInputUnit = (productId: string, unit: UnitCode) => {
+    setDraftQtyInputs((prev) => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
     setCart((prev) =>
       prev.map((l) => (l.product.id === productId ? { ...l, inputUnit: unit } : l))
     );
@@ -647,40 +653,7 @@ export const PosBillingPage: React.FC = () => {
                         <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white">
                           <button
                             type="button"
-                            onClick={() =>
-                              updateLineQty(
-                                line.product.id,
-                                isSubUnitActive ? (displayInputQty - step) / 1000 : line.quantity - step
-                              )
-                            }
-                            className="p-1.5 hover:bg-slate-100 rounded-l-lg"
-                            aria-label="Decrease quantity"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            step={isSubUnitActive ? '1' : line.product.allow_decimal_qty ? '0.001' : '1'}
-                            min="0"
-                            value={
-                              draftQtyInputs[line.product.id] !== undefined
-                                ? draftQtyInputs[line.product.id]
-                                : displayInputQty
-                            }
-                            onChange={(e) => {
-                              const rawStr = e.target.value;
-                              if (rawStr === '') {
-                                setDraftQtyInputs((prev) => ({ ...prev, [line.product.id]: '' }));
-                                return;
-                              }
-                              const rawVal = Number(rawStr);
-                              if (!Number.isFinite(rawVal) || rawVal <= 0) {
-                                setDraftQtyInputs((prev) => ({
-                                  ...prev,
-                                  [line.product.id]: rawStr,
-                                }));
-                                return;
-                              }
+                            onClick={() => {
                               setDraftQtyInputs((prev) => {
                                 if (!(line.product.id in prev)) return prev;
                                 const next = { ...prev };
@@ -689,8 +662,36 @@ export const PosBillingPage: React.FC = () => {
                               });
                               updateLineQty(
                                 line.product.id,
-                                isSubUnitActive ? rawVal / 1000 : rawVal
+                                isSubUnitActive ? (displayInputQty - step) / 1000 : line.quantity - step
                               );
+                            }}
+                            className="p-1.5 hover:bg-slate-100 rounded-l-lg"
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={
+                              draftQtyInputs[line.product.id] !== undefined
+                                ? draftQtyInputs[line.product.id]
+                                : String(displayInputQty)
+                            }
+                            onChange={(e) => {
+                              const rawStr = e.target.value;
+                              setDraftQtyInputs((prev) => ({
+                                ...prev,
+                                [line.product.id]: rawStr,
+                              }));
+                              const parsed = parseUnitQuantityInput(
+                                rawStr,
+                                line.product.selling_unit_code,
+                                activeUnit
+                              );
+                              if (parsed !== null && parsed > 0) {
+                                updateLineQty(line.product.id, parsed);
+                              }
                             }}
                             onBlur={() =>
                               setDraftQtyInputs((prev) => {
@@ -705,12 +706,18 @@ export const PosBillingPage: React.FC = () => {
                           />
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setDraftQtyInputs((prev) => {
+                                if (!(line.product.id in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[line.product.id];
+                                return next;
+                              });
                               updateLineQty(
                                 line.product.id,
                                 isSubUnitActive ? (displayInputQty + step) / 1000 : line.quantity + step
-                              )
-                            }
+                              );
+                            }}
                             className="p-1.5 hover:bg-slate-100 rounded-r-lg"
                             aria-label="Increase quantity"
                           >

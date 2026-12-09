@@ -169,7 +169,7 @@ describe('POS Billing Workflow & Security Guards', () => {
     fireEvent.click(tomatoTile);
 
     // Default decimal step adds 0.5 kg = ₹20.00
-    expect(await screen.findByLabelText('Quantity for Nattu Tomato')).toHaveValue(0.5);
+    expect(await screen.findByLabelText('Quantity for Nattu Tomato')).toHaveValue('0.5');
 
     // Apply ₹5 discount
     fireEvent.change(screen.getByLabelText('Discount amount'), { target: { value: '5' } });
@@ -337,19 +337,30 @@ describe('POS Billing Workflow & Security Guards', () => {
     const gBtn = unitGroup.querySelectorAll('button')[1];
     fireEvent.click(gBtn);
     const qtyInput = screen.getByLabelText('Quantity for Nattu Tomato');
-    expect(qtyInput).toHaveValue(500);
+    expect(qtyInput).toHaveValue('500');
     fireEvent.change(qtyInput, { target: { value: '150' } });
     expect(await screen.findByText(/150 g \(0.15 kg\)/i)).toBeInTheDocument();
 
-    // 2. Also test shorthand box "e.g. 150g" (switch back to kg and enter "150g")
+    // 2. Switch back to kg and type 0 -> 0. -> 0.0 -> 0.05 (50 gram) keystroke-by-keystroke!
     const kgBtn = unitGroup.querySelectorAll('button')[0];
     fireEvent.click(kgBtn);
-    expect(qtyInput).toHaveValue(0.15);
+    expect(qtyInput).toHaveValue('0.15');
+    fireEvent.change(qtyInput, { target: { value: '' } });
+    expect(qtyInput).toHaveValue('');
+    fireEvent.change(qtyInput, { target: { value: '0' } });
+    fireEvent.change(qtyInput, { target: { value: '0.' } });
+    expect(qtyInput).toHaveValue('0.');
+    fireEvent.change(qtyInput, { target: { value: '0.0' } });
+    fireEvent.change(qtyInput, { target: { value: '0.05' } });
+    expect(qtyInput).toHaveValue('0.05');
+    expect(await screen.findByText(/50 g \(0.05 kg\)/i)).toBeInTheDocument();
 
+    // 3. Also test shorthand box "e.g. 150g" -> 0.15 kg
     const weightBox = screen.getByLabelText('Type weight for Nattu Tomato');
     fireEvent.change(weightBox, { target: { value: '150g' } });
     fireEvent.keyDown(weightBox, { key: 'Enter', code: 'Enter' });
-    expect(qtyInput).toHaveValue(0.15);
+    fireEvent.blur(qtyInput);
+    expect(qtyInput).toHaveValue('0.15');
 
     fireEvent.click(screen.getByRole('button', { name: /complete sale/i }));
     await waitFor(() => {

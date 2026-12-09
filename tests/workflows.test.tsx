@@ -96,6 +96,31 @@ describe('Storefront & Cart Interactive Workflows', () => {
     });
   });
 
+  it('allows typing manual decimal kg like 0.05 (50g) in both ProductCard and CartPage', async () => {
+    localStorage.clear();
+    renderWithProviders(
+      <>
+        <ProductCard product={TOMATO_PRODUCT} />
+        <CartPage />
+      </>
+    );
+
+    const cardInput = screen.getByLabelText('Quantity for Nattu Tomato');
+    fireEvent.change(cardInput, { target: { value: '0.' } });
+    expect(cardInput).toHaveValue('0.');
+    fireEvent.change(cardInput, { target: { value: '0.05' } });
+    expect(await screen.findByText(/50 g \(0.05 kg\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /add to cart/i }));
+    const cartInput = await screen.findByLabelText('Cart quantity for Nattu Tomato');
+    expect(cartInput).toHaveValue('0.05');
+    expect(screen.getAllByText('₹2.00').length).toBeGreaterThanOrEqual(2);
+
+    // Edit directly in CartPage to 0.15 kg (150g = ₹6.00)
+    fireEvent.change(cartInput, { target: { value: '0.15' } });
+    expect(await screen.findByText(/150 g \(0.15 kg\)/i)).toBeInTheDocument();
+  });
+
   it('disables Add to Cart for out-of-stock products', () => {
     renderWithProviders(<ProductCard product={OUT_OF_STOCK_SOAP} />);
     const btn = screen.getByRole('button', { name: /out of stock/i });

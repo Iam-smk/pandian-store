@@ -5,8 +5,13 @@ import { Button } from '@/components/ui/Button';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useCart } from '@/contexts/CartContext';
 import { useToast } from '@/contexts/ToastContext';
-import { formatINR } from '@/utils/currency';
-import { getQuickQuantityPresets, toSellingQuantity } from '@/utils/units';
+import { formatINR, roundQty } from '@/utils/currency';
+import {
+  formatCartQtySummary,
+  getQuickQuantityPresets,
+  parseUnitQuantityInput,
+  toSellingQuantity,
+} from '@/utils/units';
 import type { ProductSearchItem } from '@/types/database';
 
 export const ProductCard: React.FC<{ product: ProductSearchItem }> = ({ product }) => {
@@ -14,8 +19,9 @@ export const ProductCard: React.FC<{ product: ProductSearchItem }> = ({ product 
   const { addItem } = useCart();
   const { showToast } = useToast();
 
-  const step = product.allow_decimal_qty ? 0.5 : 1;
-  const [selectedQty, setSelectedQty] = useState<number>(product.allow_decimal_qty ? 1 : 1);
+  const step = product.allow_decimal_qty ? 0.25 : 1;
+  const [selectedQty, setSelectedQty] = useState<number>(1);
+  const [draftQty, setDraftQty] = useState<string | null>(null);
   const [justAdded, setJustAdded] = useState(false);
 
   const availSelling = toSellingQuantity(product.available_stock, product.unit_conversion_ratio);
@@ -26,11 +32,21 @@ export const ProductCard: React.FC<{ product: ProductSearchItem }> = ({ product 
 
   const handleAdd = () => {
     if (isOut) return;
-    addItem(product, selectedQty);
+    let qtyToAdd = selectedQty;
+    if (draftQty !== null) {
+      const parsed = parseUnitQuantityInput(draftQty, product.selling_unit_code);
+      if (parsed !== null && parsed > 0) {
+        qtyToAdd = parsed;
+        setSelectedQty(parsed);
+      }
+      setDraftQty(null);
+    }
+    if (qtyToAdd <= 0) return;
+    addItem(product, qtyToAdd);
     setJustAdded(true);
     window.setTimeout(() => setJustAdded(false), 1200);
     showToast(
-      `${language === 'ta' && product.name_ta ? product.name_ta : product.name_en} (${selectedQty} ${product.selling_unit_code})`,
+      `${language === 'ta' && product.name_ta ? product.name_ta : product.name_en} (${qtyToAdd} ${product.selling_unit_code})`,
       'success',
       t.storefront.addedToCart
     );
@@ -104,21 +120,29 @@ export const ProductCard: React.FC<{ product: ProductSearchItem }> = ({ product 
 
       <div className="px-3.5 pb-3.5 space-y-2.5">
         {product.allow_decimal_qty && !isOut && (
-          <div className="flex flex-wrap gap-1">
-            {presets.slice(0, 4).map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => setSelectedQty(preset.sellingQty)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                  selectedQty === preset.sellingQty
-                    ? 'bg-brand-700 text-white border-brand-700'
-                    : 'bg-cream-50 text-slate-700 border-cream-300 hover:bg-cream-200'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
+          <div className="space-y-1">
+            <div className="flex flex-wrap gap-1">
+              {presets.slice(0, 6).map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setDraftQty(null);
+                    setSelectedQty(preset.sellingQty);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                    selectedQty === preset.sellingQty
+                      ? 'bg-brand-700 text-white border-brand-700'
+                      : 'bg-cream-50 text-slate-700 border-cream-300 hover:bg-cream-200'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] font-semibold text-brand-800">
+              {formatCartQtySummary(selectedQty, product.selling_unit_code)}
+            </p>
           </div>
         )}
 
@@ -126,20 +150,43 @@ export const ProductCard: React.FC<{ product: ProductSearchItem }> = ({ product 
           <div className="inline-flex items-center rounded-xl border border-slate-300 bg-cream-50">
             <button
               type="button"
-              disabled={isOut || selectedQty <= step}
-              onClick={() => setSelectedQty((q) => Math.max(step, Number((q - step).toFixed(2))))}
+              disabled={isOut || selectedQty <= 0.01}
+              onClick={() => {
+                setDraftQty(null);
+                setSelectedQty((q) => Math.max(0.05, roundQty(q - step)));
+              }}
               className="p-2 text-slate-700 hover:bg-cream-200 rounded-l-xl disabled:opacity-40"
               aria-label="Decrease quantity"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
-            <span className="px-2.5 text-xs font-bold text-slate-900 min-w-[44px] text-center">
-              {selectedQty} {product.selling_unit_code}
+            <input
+              type="text"
+              inputMode="decimal"
+              disabled={isOut}
+              value={draftQty !== null ? draftQty : String(selectedQty)}
+              onChange={(e) => {
+                const rawStr = e.target.value;
+                setDraftQty(rawStr);
+                const parsed = parseUnitQuantityInput(rawStr, product.selling_unit_code);
+                if (parsed !== null && parsed > 0) {
+                  setSelectedQty(parsed);
+                }
+              }}
+              onBlur={() => setDraftQty(null)}
+              aria-label={`Quantity for ${product.name_en}`}
+              className="w-14 bg-transparent py-1 text-center text-xs font-bold text-slate-900 focus:outline-none"
+            />
+            <span className="pr-1.5 text-[11px] font-semibold text-slate-500">
+              {product.selling_unit_code}
             </span>
             <button
               type="button"
               disabled={isOut}
-              onClick={() => setSelectedQty((q) => Number((q + step).toFixed(2)))}
+              onClick={() => {
+                setDraftQty(null);
+                setSelectedQty((q) => roundQty(q + step));
+              }}
               className="p-2 text-slate-700 hover:bg-cream-200 rounded-r-xl disabled:opacity-40"
               aria-label="Increase quantity"
             >

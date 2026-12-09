@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Minus, Plus, Trash2, ShoppingBag, ArrowRight } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
@@ -8,11 +8,13 @@ import { useCart } from '@/contexts/CartContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useStoreSettings } from '@/contexts/StoreSettingsContext';
 import { formatINR, formatINRExact, roundMoney } from '@/utils/currency';
+import { formatCartQtySummary, parseUnitQuantityInput } from '@/utils/units';
 
 export const CartPage: React.FC = () => {
   const { items, subtotal, updateQuantity, removeItem, clearCart } = useCart();
   const { t, language } = useLanguage();
   const { settings } = useStoreSettings();
+  const [draftQtyInputs, setDraftQtyInputs] = useState<Record<string, string>>({});
 
   if (items.length === 0) {
     return (
@@ -59,6 +61,11 @@ export const CartPage: React.FC = () => {
                   </h3>
                   <p className="text-xs text-slate-500">
                     {formatINR(item.unitPrice)} / {item.sellingUnitCode}
+                    {item.allowDecimalQty && (
+                      <span className="ml-1.5 font-semibold text-brand-800">
+                        • {formatCartQtySummary(item.quantity, item.sellingUnitCode)}
+                      </span>
+                    )}
                   </p>
                 </div>
 
@@ -66,18 +73,64 @@ export const CartPage: React.FC = () => {
                   <div className="inline-flex items-center rounded-xl border border-slate-300 bg-cream-50">
                     <button
                       type="button"
-                      onClick={() => updateQuantity(item.productId, item.quantity - step)}
+                      onClick={() => {
+                        setDraftQtyInputs((prev) => {
+                          if (!(item.productId in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[item.productId];
+                          return next;
+                        });
+                        updateQuantity(item.productId, item.quantity - step);
+                      }}
                       className="p-2 hover:bg-cream-200 rounded-l-xl"
                       aria-label="Decrease quantity"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
-                    <span className="px-2.5 text-xs font-bold min-w-[54px] text-center">
-                      {item.quantity} {item.sellingUnitCode}
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={
+                        draftQtyInputs[item.productId] !== undefined
+                          ? draftQtyInputs[item.productId]
+                          : String(item.quantity)
+                      }
+                      onChange={(e) => {
+                        const rawStr = e.target.value;
+                        setDraftQtyInputs((prev) => ({
+                          ...prev,
+                          [item.productId]: rawStr,
+                        }));
+                        const parsed = parseUnitQuantityInput(rawStr, item.sellingUnitCode);
+                        if (parsed !== null && parsed > 0) {
+                          updateQuantity(item.productId, parsed);
+                        }
+                      }}
+                      onBlur={() =>
+                        setDraftQtyInputs((prev) => {
+                          if (!(item.productId in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[item.productId];
+                          return next;
+                        })
+                      }
+                      aria-label={`Cart quantity for ${item.nameEn}`}
+                      className="w-14 bg-transparent py-1 text-center text-xs font-bold text-slate-900 focus:outline-none"
+                    />
+                    <span className="pr-1.5 text-[11px] font-semibold text-slate-500">
+                      {item.sellingUnitCode}
                     </span>
                     <button
                       type="button"
-                      onClick={() => updateQuantity(item.productId, item.quantity + step)}
+                      onClick={() => {
+                        setDraftQtyInputs((prev) => {
+                          if (!(item.productId in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[item.productId];
+                          return next;
+                        });
+                        updateQuantity(item.productId, item.quantity + step);
+                      }}
                       className="p-2 hover:bg-cream-200 rounded-r-xl"
                       aria-label="Increase quantity"
                     >
